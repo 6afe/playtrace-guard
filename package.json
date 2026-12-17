@@ -1,0 +1,55 @@
+{
+  "name": "playtrace-guard",
+  "version": "1.0.0",
+  "description": "Privacy audit for game telemetry schemas: flag COPPA/GDPR risk patterns for kids and mixed-audience games (identifiers, voice, precise location, ads, retention, third-party SDKs) and diff schemas for privacy regressions. Verification aid, not legal advice.",
+  "license": "MIT",
+  "author": "Mohammed Alshehri (6afe)",
+  "keywords": [
+    "game",
+    "telemetry",
+    "privacy",
+    "coppa",
+    "gdpr",
+    "kids-games",
+    "roblox",
+    "analytics",
+    "schema",
+    "audit"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "src/index.cjs",
+  "module": "src/index.mjs",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs",
+      "require": "./src/index.cjs",
+      "default": "./src/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "playtrace-guard": "bin/cli.cjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.cjs\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/6afe/playtrace-guard.git"
+  },
+  "homepage": "https://github.com/6afe/playtrace-guard#readme",
+  "bugs": {
+    "url": "https://github.com/6afe/playtrace-guard/issues"
+  }
+}

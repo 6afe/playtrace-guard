@@ -1,0 +1,15 @@
+{
+  "name": "example-kids-game",
+  "audience": { "minAge": 9, "directedToChildren": true, "ageGate": true },
+  "consent": { "mode": "opt-out", "beforeCollection": false },
+  "rights": { "deletion": false },
+  "events": [
+    { "name": "level_completed", "purpose": "analytics", "retentionDays": "indefinite",
+      "thirdParties": ["ExampleAds"], "fields": [
+        { "name": "level_id" }, { "name": "device_id" }, { "name": "chat_text", "freeText": true }
+      ] },
+    { "name": "session_started", "purpose": "gameplay", "retentionDays": 90,
+      "fields": [ { "name": "session_id" }, { "name": "country" } ] }
+  ],
+  "sdks": [ { "name": "ExampleAds", "purpose": "advertising", "collects": ["advertising_id"], "consentGated": false } ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "example-clean-game",
+  "audience": { "minAge": 13, "mixedAudience": true, "ageGate": true },
+  "consent": { "mode": "opt-in", "beforeCollection": true },
+  "rights": { "deletion": true, "export": true },
+  "events": [
+    { "name": "level_completed", "purpose": "analytics", "lawfulBasis": "consent", "retentionDays": 180,
+      "fields": [ { "name": "level_id" }, { "name": "session_id" }, { "name": "age_band" } ] }
+  ]
+}
