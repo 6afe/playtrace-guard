@@ -1,6 +1,6 @@
 {
   "name": "playtrace-guard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Privacy audit for game telemetry schemas: flag COPPA/GDPR risk patterns for kids and mixed-audience games (identifiers, voice, precise location, ads, retention, third-party SDKs) and diff schemas for privacy regressions. Verification aid, not legal advice.",
   "license": "MIT",
   "author": "Mohammed Alshehri (6afe)",

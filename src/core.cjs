@@ -32,11 +32,24 @@ const PERSONAL = new Set([...DIRECT_IDENTIFIERS, ...PERSISTENT_IDENTIFIERS, ...S
 const NON_ESSENTIAL_PURPOSES = new Set(['analytics','advertising','marketing','personalization','profiling','product_analytics','monetization']);
 const AD_PURPOSES = new Set(['advertising','marketing','profiling']);
 
+// Categories whose *content* is personal but whose counters/flags/durations are not
+// (chat_enabled, voice_clip_duration_ms, username_length are gameplay metrics).
+const CONTENT_CATEGORIES = new Set(['email', 'phone', 'voice', 'biometric', 'chat_text', 'username', 'contact']);
+const METRIC_NAME = /(^|_)(count|counts|total|num|number|is|has|enabled|disabled|flag|length|len|duration|ms|seconds|size)(_|$)/;
+const METRIC_TYPES = new Set(['boolean', 'bool', 'count', 'counter', 'duration']);
+const KNOWN_CATEGORIES = new Set([...CATEGORY_RULES.map((r) => r[0]), 'gameplay']);
+
 function classifyField(field) {
   if (!field || typeof field !== 'object') return 'unknown';
   if (field.category) return String(field.category);
-  const hay = `${field.name || ''}_${field.type || ''}`.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-  for (const [cat, re] of CATEGORY_RULES) if (re.test(hay)) return cat;
+  const name = String(field.name || '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  const type = String(field.type || '').toLowerCase();
+  const hay = `${name}_${type}`;
+  for (const [cat, re] of CATEGORY_RULES) {
+    if (!re.test(hay)) continue;
+    if (CONTENT_CATEGORIES.has(cat) && field.freeText !== true && (METRIC_NAME.test(name) || METRIC_TYPES.has(type))) return 'gameplay';
+    return cat;
+  }
   if (field.freeText) return 'chat_text';
   return 'gameplay';
 }
@@ -57,16 +70,48 @@ function validateSchemaShape(schema) {
     else {
       if (!e.name) problems.push(`events[${i}].name is required`);
       if (e.fields !== undefined && !Array.isArray(e.fields)) problems.push(`events[${i}].fields must be an array`);
+      else (e.fields || []).forEach((f, j) => {
+        if (!f || typeof f !== 'object' || Array.isArray(f)) problems.push(`events[${i}].fields[${j}] must be an object`);
+        else if (!f.name) problems.push(`events[${i}].fields[${j}].name is required`);
+      });
+      const r = e.retentionDays;
+      if (r !== undefined && r !== null && r !== 'indefinite' && !(typeof r === 'number' && Number.isFinite(r) && r >= 0))
+        problems.push(`events[${i}].retentionDays must be a non-negative number or "indefinite" (got ${JSON.stringify(r)})`);
     }
   });
   if (schema.sdks !== undefined && !Array.isArray(schema.sdks)) problems.push('schema.sdks must be an array');
+  else (schema.sdks || []).forEach((d, i) => { if (!d || typeof d !== 'object') problems.push(`sdks[${i}] must be an object`); });
   return problems;
+}
+
+/**
+ * Accepted-risk handling. Schema-level `suppressions: [{ code, path?, reason }]` need a written
+ * reason (otherwise ignored, with a PT000 warning). `ignore` (CLI --ignore) drops whole codes.
+ * Suppressed findings are listed in `suppressed`, never silently lost. PT000 is not suppressible.
+ */
+function applySuppressions(findings, suppressions, ignore) {
+  const extra = [];
+  const rules = [];
+  (Array.isArray(suppressions) ? suppressions : []).forEach((r, i) => {
+    if (!r || typeof r !== 'object' || !r.code) { extra.push(finding('PT000', 'warning', `suppressions[${i}]`, 'Suppression needs a "code".', 'Use { "code": "PT015", "path": "events[0]", "reason": "..." }.')); return; }
+    if (typeof r.reason !== 'string' || !r.reason.trim()) { extra.push(finding('PT000', 'warning', `suppressions[${i}]`, `Suppression of ${r.code} has no reason, so it is ignored.`, 'Write why this risk is accepted; reviewers read this.')); return; }
+    rules.push({ code: String(r.code), path: r.path ? String(r.path) : null, reason: r.reason.trim() });
+  });
+  const ignored = new Set((Array.isArray(ignore) ? ignore : []).map(String));
+  const kept = [], suppressed = [];
+  for (const f of findings.concat(extra)) {
+    const rule = f.code === 'PT000' ? null : rules.find((r) => r.code === f.code && (!r.path || f.path === r.path || (f.path.startsWith(r.path) && /^[ .]/.test(f.path.slice(r.path.length)))));
+    if (rule) suppressed.push({ ...f, suppressedBy: rule.reason });
+    else if (f.code !== 'PT000' && ignored.has(f.code)) suppressed.push({ ...f, suppressedBy: '--ignore' });
+    else kept.push(f);
+  }
+  return { kept, suppressed };
 }
 
 function auditTelemetry(schema, options = {}) {
   const shape = validateSchemaShape(schema);
   const findings = shape.map((m) => finding('PT000', 'error', '$', m, 'Fix the schema shape; see README for the format.'));
-  const events = Array.isArray(schema && schema.events) ? schema.events : [];
+  const events = (Array.isArray(schema && schema.events) ? schema.events : []).map((e) => (e && typeof e === 'object' ? e : { __invalid: true }));
   const audience = (schema && schema.audience) || {};
   const consent = (schema && schema.consent) || {};
   const rights = (schema && schema.rights) || {};
@@ -79,6 +124,7 @@ function auditTelemetry(schema, options = {}) {
 
   const seenEvents = new Set();
   events.forEach((event, ei) => {
+    if (event.__invalid) return;
     const epath = `events[${ei}]${event.name ? ` (${event.name})` : ''}`;
     if (event.name) {
       if (seenEvents.has(event.name))
@@ -123,6 +169,7 @@ function auditTelemetry(schema, options = {}) {
 
     const seenFields = new Set();
     (Array.isArray(event.fields) ? event.fields : []).forEach((field, fi) => {
+      if (!field || typeof field !== 'object') return;
       const cat = classifyField(field);
       const fpath = `${epath}.fields[${fi}]${field.name ? ` (${field.name})` : ''}`;
       inventory.push({ event: event.name || `#${ei}`, field: field.name || `#${fi}`, category: cat, purpose: purpose || null, retentionDays: retention ?? null, thirdParties });
@@ -160,9 +207,12 @@ function auditTelemetry(schema, options = {}) {
   });
 
   (Array.isArray(schema && schema.sdks) ? schema.sdks : []).forEach((sdk, si) => {
+    if (!sdk || typeof sdk !== 'object') return;
     const spath = `sdks[${si}]${sdk.name ? ` (${sdk.name})` : ''}`;
     const collects = Array.isArray(sdk.collects) ? sdk.collects : [];
-    const risky = collects.filter((c) => PERSISTENT_IDENTIFIERS.has(c) || DIRECT_IDENTIFIERS.has(c) || SENSITIVE.has(c));
+    // `collects` may hold category names ("advertising_id") or raw names ("IDFA", "deviceId").
+    const catOf = (c) => (KNOWN_CATEGORIES.has(c) ? c : classifyField({ name: String(c) }));
+    const risky = collects.filter((c) => { const k = catOf(c); return PERSISTENT_IDENTIFIERS.has(k) || DIRECT_IDENTIFIERS.has(k) || SENSITIVE.has(k); });
     if (risky.length && childAudience && !parentalConsent)
       findings.push(finding('PT014', 'error', spath, `SDK collects ${risky.join(', ')} in a child-directed game.`, 'Use a child-safe SDK configuration, disable identifier collection, or remove the SDK for child accounts.'));
     if (sdk.consentGated !== true && NON_ESSENTIAL_PURPOSES.has(String(sdk.purpose || '').toLowerCase()))
@@ -170,6 +220,17 @@ function auditTelemetry(schema, options = {}) {
     if (sdk.shared === true && sdk.disclosedInPrivacyPolicy !== true)
       findings.push(finding('PT007', 'warning', spath, 'SDK shares data but is not marked as disclosed.', 'Disclose the SDK and what it receives in the privacy notice.'));
   });
+
+  const declaredSdks = (Array.isArray(schema && schema.sdks) ? schema.sdks : []).filter((d) => d && typeof d === 'object');
+  if (declaredSdks.length) {
+    const declared = new Set(declaredSdks.map((d) => String(d.name || '').toLowerCase()));
+    events.forEach((event, ei) => {
+      if (event.__invalid) return;
+      for (const p of Array.isArray(event.thirdParties) ? event.thirdParties : [])
+        if (!declared.has(String(p).toLowerCase()))
+          findings.push(finding('PT018', 'warning', `events[${ei}]${event.name ? ` (${event.name})` : ''}`, `Recipient "${p}" is not declared in sdks[].`, 'Declare the recipient under sdks[] (purpose, collects, consentGated) so its data flows are audited, or fix the name.'));
+    });
+  }
 
   if (personalFieldCount > 0) {
     if (audience.mixedAudience === true && audience.ageGate !== true)
@@ -180,28 +241,53 @@ function auditTelemetry(schema, options = {}) {
       findings.push(finding('PT011', 'warning', 'rights', 'Personal data is collected but no export/access path is declared.', 'Support data access/export requests for telemetry tied to a player.'));
   }
 
-  const errors = findings.filter((f) => f.severity === 'error').length;
-  const warnings = findings.filter((f) => f.severity === 'warning').length;
+  const { kept, suppressed } = applySuppressions(findings, schema && schema.suppressions, options.ignore);
+  const errors = kept.filter((f) => f.severity === 'error').length;
+  const warnings = kept.filter((f) => f.severity === 'warning').length;
   const score = Math.max(0, 100 - errors * 15 - warnings * 4);
   return {
     ok: errors === 0,
     score,
-    summary: { errors, warnings, events: events.length, personalFields: personalFieldCount, childAudience, minorAudience },
-    findings,
+    summary: { errors, warnings, suppressed: suppressed.length, events: events.length, personalFields: personalFieldCount, childAudience, minorAudience },
+    findings: kept,
+    suppressed,
     inventory,
   };
 }
 
 function fieldKey(e, f) { return `${e.name || ''}.${f.name || ''}`; }
 
-function diffSchemas(before, after) {
+function diffSchemas(before, after, options = {}) {
   const findings = [];
+  const evs = (s) => (s && Array.isArray(s.events) ? s.events : []).filter((e) => e && typeof e === 'object');
   const index = (s) => {
     const map = new Map();
-    for (const e of (s && s.events) || []) for (const f of e.fields || []) map.set(fieldKey(e, f), { event: e, field: f, category: classifyField(f) });
+    for (const e of evs(s)) for (const f of Array.isArray(e.fields) ? e.fields : [])
+      if (f && typeof f === 'object') map.set(fieldKey(e, f), { event: e, field: f, category: classifyField(f) });
     return map;
   };
   const a = index(before), b = index(after);
+  const flag = (obj, ...keys) => { let v = obj; for (const k of keys) v = v && v[k]; return v === true; };
+  const was = (...k) => flag(before, ...k), now = (...k) => flag(after, ...k);
+  const isChild = (sc) => !!sc && !!sc.audience && (sc.audience.directedToChildren === true || (typeof sc.audience.minAge === 'number' && sc.audience.minAge < 13));
+  if (!isChild(before) && isChild(after))
+    findings.push(finding('PT107', 'warning', 'audience', 'Audience is now child-directed (COPPA-style rules apply).', 'Re-run `audit` on the new schema and review every identifier, third party and consent rule for children.'));
+  if (was('audience', 'ageGate') && !now('audience', 'ageGate'))
+    findings.push(finding('PT108', 'error', 'audience.ageGate', 'Age gate removed.', 'Keep a neutral age screen before collection in mixed-audience games.'));
+  if (was('consent', 'beforeCollection') && after && after.consent && after.consent.beforeCollection === false)
+    findings.push(finding('PT109', 'error', 'consent.beforeCollection', 'Collection now happens before consent.', 'Gate non-essential events on consent again.'));
+  for (const right of ['deletion', 'export', 'correction'])
+    if (was('rights', right) && !now('rights', right))
+      findings.push(finding('PT110', 'error', `rights.${right}`, `Data-subject right "${right}" is no longer declared.`, 'Do not drop deletion/export/correction paths without legal review.'));
+  const sdksOf = (sc) => new Map((sc && Array.isArray(sc.sdks) ? sc.sdks : []).filter((d) => d && d.name).map((d) => [String(d.name).toLowerCase(), d]));
+  const sa = sdksOf(before), sb = sdksOf(after);
+  for (const [k, cur] of sb) {
+    const prev = sa.get(k);
+    if (!prev) { findings.push(finding('PT111', 'warning', `sdks (${cur.name})`, `New SDK "${cur.name}" added.`, 'Review what it collects, whether it is consent-gated, and disclose it in the privacy notice.')); continue; }
+    const newCollects = (cur.collects || []).filter((c) => !(prev.collects || []).includes(c));
+    if (newCollects.length) findings.push(finding('PT111', 'error', `sdks (${cur.name})`, `SDK now also collects: ${newCollects.join(', ')}.`, 'Re-review the SDK against consent, children and disclosure rules.'));
+    if (prev.consentGated === true && cur.consentGated !== true) findings.push(finding('PT111', 'error', `sdks (${cur.name})`, 'SDK is no longer consent-gated.', 'Initialize the SDK only after consent.'));
+  }
   for (const [key, cur] of b) {
     const prev = a.get(key);
     if (!prev) {
@@ -213,11 +299,15 @@ function diffSchemas(before, after) {
     if (prev.category !== cur.category && PERSONAL.has(cur.category))
       findings.push(finding('PT102', 'warning', key, `Field category changed ${prev.category} -> ${cur.category}.`, 'Re-review this field under its new category.'));
   }
-  const eventsOf = (s) => new Map(((s && s.events) || []).map((e) => [e.name, e]));
+  const eventsOf = (s) => new Map(evs(s).map((e) => [e.name, e]));
   const ea = eventsOf(before), eb = eventsOf(after);
   for (const [name, cur] of eb) {
     const prev = ea.get(name);
-    if (!prev) continue;
+    if (!prev) {
+      if (Array.isArray(cur.thirdParties) && cur.thirdParties.length)
+        findings.push(finding('PT104', 'error', name, `New event shares data with third parties: ${cur.thirdParties.join(', ')}.`, 'Disclose new recipients and re-check child-data sharing rules.'));
+      continue;
+    }
     const ra = prev.retentionDays, rb = cur.retentionDays;
     if (typeof ra === 'number' && (typeof rb !== 'number' || rb > ra))
       findings.push(finding('PT103', 'warning', name, `Retention increased (${ra} -> ${rb ?? 'indefinite'} days).`, 'Longer retention needs a documented reason and a privacy-notice update.'));
@@ -232,7 +322,8 @@ function diffSchemas(before, after) {
   const cb = consentRank[(after && after.consent && after.consent.mode) || 'none'] ?? 0;
   if (cb < ca)
     findings.push(finding('PT106', 'error', 'consent', 'Consent mechanism weakened.', 'Do not weaken consent without legal review.'));
-  return { ok: !findings.some((f) => f.severity === 'error'), findings };
+  const { kept, suppressed } = applySuppressions(findings, after && after.suppressions, options.ignore);
+  return { ok: !kept.some((f) => f.severity === 'error'), findings: kept, suppressed };
 }
 
 function inventoryMarkdown(schema) {

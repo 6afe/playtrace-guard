@@ -84,8 +84,8 @@ See `examples/kids-game.schema.json` (fails) and `examples/clean.schema.json` (p
 ## CLI
 
 ```sh
-playtrace-guard audit <schema.json> [--json] [--fail-on error|warning|never]
-playtrace-guard diff <before.json> <after.json> [--json]   # privacy-regression gate for CI
+playtrace-guard audit <schema.json> [--json] [--fail-on error|warning|never] [--ignore PT015,PT018]
+playtrace-guard diff <before.json> <after.json> [--json] [--fail-on ...] [--ignore ...]   # privacy-regression gate for CI
 playtrace-guard inventory <schema.json>                    # Markdown data inventory
 ```
 
@@ -135,10 +135,34 @@ Field categories are inferred from names (`parent_email` → `email`,
 | PT015 | Direct identifier attached to an analytics/ads event (minimization) |
 | PT016 | Duplicate event/field names |
 | PT017 | Exact birthdate where an age band would do |
-| PT101–106 | Diff regressions: new personal field, category change, longer retention, new third party, purpose → advertising, weaker consent |
+| PT018 | Event recipient not declared in `sdks[]` (only checked when `sdks[]` is present) |
+| PT101–106 | Diff regressions: new personal field, category change, longer retention, new third party (also on brand-new events), purpose → advertising, weaker consent |
+| PT107–111 | Diff regressions: audience became child-directed, age gate removed, collection before consent, deletion/export/correction right dropped, new SDK / SDK collects more / SDK no longer consent-gated |
 
 Severity adapts to the audience: the same field is a warning in an
 adult game and an error in a child-directed one.
+
+## Accepted risks (suppressions)
+
+Some findings are decisions, not bugs. Record them in the schema with a written
+reason so reviewers see why. They move to `report.suppressed` and out of the
+score. A suppression without a `reason` is ignored (and warned about), and
+`PT000` shape errors cannot be suppressed.
+
+```json
+"suppressions": [
+  { "code": "PT015", "path": "events[2]", "reason": "Parent-chosen nickname, parental consent captured in the parent portal." }
+]
+```
+
+`path` is optional (omit it to suppress the code everywhere); it matches an event
+or field path prefix. For a quick CI override use `--ignore PT015,PT018`; those
+findings are still listed under `suppressed` in `--json`. Suppressions in the
+*after* schema also apply to `diff`.
+
+Field names that are counters, flags or durations of a sensitive thing
+(`chat_enabled`, `chat_messages_count`, `voice_clip_duration_ms`, `username_length`)
+are classified `gameplay`, not personal data. Set `category` explicitly to override.
 
 ## Schema format
 
@@ -150,7 +174,8 @@ Only `events` is required; everything else sharpens the rules.
 - `events[]`: `{ name, purpose, lawfulBasis, retentionDays, thirdParties[], disclosedInPrivacyPolicy, fields[] }`
   — `purpose` examples: `gameplay`, `analytics`, `safety`, `advertising`, `personalization`.
 - `events[].fields[]`: `{ name, type?, category?, freeText?, hashed?, anonymous? }`
-- `sdks[]`: `{ name, purpose, collects[] (categories), consentGated, shared, disclosedInPrivacyPolicy }`
+- `sdks[]`: `{ name, purpose, collects[] (categories or raw names like "IDFA"), consentGated, shared, disclosedInPrivacyPolicy }`
+- `suppressions[]`: `{ code, path?, reason }` (see above)
 
 ## Limitations
 
